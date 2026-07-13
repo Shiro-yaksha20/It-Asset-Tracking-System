@@ -125,19 +125,6 @@ screenshots/
   registration-form.png           One of the 7 forms in use
 ```
 
-## Screenshots
-
-_Add a couple of screenshots here after running `createAllForms` in your own
-Google account — e.g. the Assets tab with a few rows in it, and one of the
-forms open in fill-out view. Save them to `screenshots/` and reference them
-like:_
-
-```markdown
-![Assets tab](screenshots/assets-tab.png)
-![Registration form](screenshots/registration-form.png)
-```
-
----
 
 ## Asset ID scheme
 

@@ -1,0 +1,6 @@
+Email Address,Full Name,Department,Location,Device Type,Printer Type,Serial Number,Brand,Model,Status,Notes
+jane.doe@example.com,Jane Doe,Engineering,Head Office,Laptop,,SN-LT-00123,Dell,Latitude 5520,Active,Issued at onboarding
+john.smith@example.com,John Smith,Sales & Marketing,Branch Office 1,Laptop,,SN-LT-00124,HP,ProBook 450 G8,Active,
+,SPARE,IT,Warehouse,Desktop,,SN-DT-00045,Lenovo,ThinkCentre M70,Spare,Held in storage for new hires
+priya.k@example.com,Priya Kumar,Finance,Head Office,Desktop,,SN-DT-00046,Dell,OptiPlex 3080,Active,
+,SPARE,Administration,Head Office,Printer,A4 Colour,SN-PR-00012,Canon,imageCLASS MF743Cdw,Active,Shared printer - 3rd floor

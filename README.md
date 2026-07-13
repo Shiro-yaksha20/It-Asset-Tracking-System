@@ -76,6 +76,11 @@ clasp create --title "IT Asset Tracking" --type standalone
 clasp push
 ```
 
+This generates a `.clasp.json` with your real script ID. It's gitignored on
+purpose — see `.clasp.json.example` for the expected shape if you're setting
+it up manually. `.claspignore` is already configured so `clasp push` only
+sends the `.gs` files and manifest, not the README/license/sample data.
+
 ### 3. Run the setup functions, in order
 
 From the Apps Script editor, select the function from the dropdown and
@@ -90,7 +95,10 @@ click **Run**. Approve the permissions prompt the first time.
 ### 4. (Optional) Bulk import existing inventory
 
 1. Run `setupBulkImportTab`
-2. Paste your existing device list into the Bulk Import tab (columns A–I)
+2. Paste your existing device list into the Bulk Import tab (columns A–I).
+   See [`sample-data/sample-bulk-import.csv`](sample-data/sample-bulk-import.csv)
+   for the expected column layout and format (fake example data, safe to
+   open/paste directly into the tab as a test run before using real data).
 3. Fill in the **Status** column (usually `Active`)
 4. Run `processBulkImport` — this assigns Asset IDs and pushes everything
    into the Assets tab
@@ -100,14 +108,33 @@ click **Run**. Approve the permissions prompt the first time.
 ## Project structure
 
 ```
-appsscript.json      Apps Script manifest
+appsscript.json         Apps Script manifest
+.clasp.json.example     Template for clasp config (real one is gitignored)
+.claspignore             Limits `clasp push` to script files only
 src/
-  Config.gs           ← customize this for your org
-  Setup.gs             Creates the spreadsheet, forms, and master tabs
-  Forms.gs              Builds all 7 form definitions
-  Triggers.gs            Form-submit router + per-form handlers
-  Helpers.gs               Shared utility functions
-  BulkImport.gs              Bulk import tab + processing logic
+  Config.gs               ← customize this for your org
+  Setup.gs                 Creates the spreadsheet, forms, and master tabs
+  Forms.gs                  Builds all 7 form definitions
+  Triggers.gs                Form-submit router + per-form handlers
+  Helpers.gs                  Shared utility functions
+  BulkImport.gs                Bulk import tab + processing logic
+sample-data/
+  sample-bulk-import.csv        Example rows for the Bulk Import tab
+screenshots/
+  assets-tab.png                 Master Assets tab in use
+  registration-form.png           One of the 7 forms in use
+```
+
+## Screenshots
+
+_Add a couple of screenshots here after running `createAllForms` in your own
+Google account — e.g. the Assets tab with a few rows in it, and one of the
+forms open in fill-out view. Save them to `screenshots/` and reference them
+like:_
+
+```markdown
+![Assets tab](screenshots/assets-tab.png)
+![Registration form](screenshots/registration-form.png)
 ```
 
 ---

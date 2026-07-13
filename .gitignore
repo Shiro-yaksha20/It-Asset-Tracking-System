@@ -1,0 +1,7 @@
+# clasp config is per-user/per-deployment — don't commit it
+.clasp.json
+
+# local build/log artifacts
+*.log
+node_modules/
+.DS_Store

@@ -120,9 +120,6 @@ src/
   BulkImport.gs                Bulk import tab + processing logic
 sample-data/
   sample-bulk-import.csv        Example rows for the Bulk Import tab
-screenshots/
-  assets-tab.png                 Master Assets tab in use
-  registration-form.png           One of the 7 forms in use
 ```
 
 

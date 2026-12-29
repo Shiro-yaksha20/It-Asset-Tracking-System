@@ -8,16 +8,18 @@
 
 
 function setupTriggers() {
-  // Delete any existing triggers to avoid duplicates
+  // Replace our own trigger if it exists, and leave any others alone
   var triggers = ScriptApp.getProjectTriggers();
   for (var i = 0; i < triggers.length; i++) {
-    ScriptApp.deleteTrigger(triggers[i]);
+    if (triggers[i].getHandlerFunction() === "onAnyFormSubmit") {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
   }
 
   // One trigger for the entire spreadsheet — the router function
   // figures out which form submitted based on the tab name
   ScriptApp.newTrigger("onAnyFormSubmit")
-    .forSpreadsheet(SpreadsheetApp.getActiveSpreadsheet())
+    .forSpreadsheet(getMasterSpreadsheet())
     .onFormSubmit()
     .create();
 
@@ -29,7 +31,10 @@ function setupTriggers() {
 // ── ROUTER — detects which form submitted, calls the right handler ──
 
 function onAnyFormSubmit(e) {
+  // One submission at a time, so two registrations cannot get the same Asset ID
+  var lock = LockService.getScriptLock();
   try {
+    lock.waitLock(30000);
     var sheetName = e.range.getSheet().getName();
 
     if (sheetName === TABS.FORM1) handleAssetRegistration(e);
@@ -54,6 +59,8 @@ function onAnyFormSubmit(e) {
     } catch (emailErr) {
       Logger.log("Could not send error email: " + emailErr.message);
     }
+  } finally {
+    lock.releaseLock();
   }
 }
 
@@ -62,7 +69,7 @@ function onAnyFormSubmit(e) {
 // Auto-generates Asset ID, writes to Assets tab
 
 function handleAssetRegistration(e) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getMasterSpreadsheet();
   var assetsSheet = ss.getSheetByName(TABS.ASSETS);
   var historySheet = ss.getSheetByName(TABS.CHANGE_HISTORY);
   var response = e.namedValues;
@@ -79,14 +86,9 @@ function handleAssetRegistration(e) {
   var serial = response["Serial number"][0].trim().toUpperCase();
   if (isDuplicateSerial(assetsSheet, serial)) {
     // Flag duplicate in the form response tab
+    writeResponseNote(e, "IT Status", "DUPLICATE — " + serial);
     var formSheet = e.range.getSheet();
-    var lastCol = formSheet.getLastColumn();
-    var statusCol = lastCol + 1;
-    if (formSheet.getRange(1, statusCol).getValue() === "") {
-      formSheet.getRange(1, statusCol).setValue("IT Status").setFontWeight("bold");
-    }
-    formSheet.getRange(e.range.getRow(), statusCol).setValue("DUPLICATE — " + serial);
-    formSheet.getRange(e.range.getRow(), 1, 1, statusCol).setBackground("#FFD2D2");
+    formSheet.getRange(e.range.getRow(), 1, 1, formSheet.getLastColumn()).setBackground("#FFD2D2");
 
     // Email alert
     try {
@@ -122,13 +124,7 @@ function handleAssetRegistration(e) {
   assetsSheet.appendRow(newRow);
 
   // Write Asset ID back to form response tab for reference
-  var formSheet = e.range.getSheet();
-  var lastCol = formSheet.getLastColumn();
-  var idCol = lastCol + 1;
-  if (formSheet.getRange(1, idCol).getValue() === "") {
-    formSheet.getRange(1, idCol).setValue("Asset ID").setFontWeight("bold");
-  }
-  formSheet.getRange(e.range.getRow(), idCol).setValue(assetId);
+  writeResponseNote(e, "Asset ID", assetId);
 
   // Log to Change History
   if (historySheet) {
@@ -137,7 +133,7 @@ function handleAssetRegistration(e) {
       "New Registration",
       "",
       "Registered to " + (response["Assigned user (full name)"][0] || "SPARE"),
-      Session.getActiveUser().getEmail(),
+      submittedBy(response),
       "Form 1"
     ]);
   }
@@ -150,7 +146,7 @@ function handleAssetRegistration(e) {
 // Updates existing row in Assets, logs old→new in Change History
 
 function handleAssetUpdate(e) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getMasterSpreadsheet();
   var assetsSheet = ss.getSheetByName(TABS.ASSETS);
   var historySheet = ss.getSheetByName(TABS.CHANGE_HISTORY);
   var response = e.namedValues;
@@ -180,8 +176,8 @@ function handleAssetUpdate(e) {
       response["Serial number"][0] || "",
       "Asset Update",
       "User: " + oldUser + " | Dept: " + oldDept + " | Loc: " + oldLocation + " | Status: " + oldStatus,
-      "User: " + newUser + " | Dept: " + newDept + " | Loc: " + newLocation + " | Status: " + newStatus,
-      response["Reason for change"][0] || "",
+      "User: " + newUser + " | Dept: " + newDept + " | Loc: " + newLocation + " | Status: " + newStatus + " | Reason: " + (response["Reason for change"][0] || "not given"),
+      submittedBy(response),
       "Form 2"
     ]);
   }
@@ -201,7 +197,7 @@ function handleAssetUpdate(e) {
 // Appends to Repair History, updates device status in Assets
 
 function handleRepairLog(e) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getMasterSpreadsheet();
   var repairSheet = ss.getSheetByName(TABS.REPAIR_HISTORY);
   var assetsSheet = ss.getSheetByName(TABS.ASSETS);
   var response = e.namedValues;
@@ -246,7 +242,7 @@ function handleRepairLog(e) {
 // Updates Assets, logs to Change History
 
 function handleLocationChange(e) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getMasterSpreadsheet();
   var assetsSheet = ss.getSheetByName(TABS.ASSETS);
   var historySheet = ss.getSheetByName(TABS.CHANGE_HISTORY);
   var response = e.namedValues;
@@ -272,8 +268,8 @@ function handleLocationChange(e) {
       response["Serial number"][0] || "",
       "Location / Dept Change",
       "Loc: " + oldLocation + " | Dept: " + oldDept,
-      "Loc: " + newLocation + " | Dept: " + newDept,
-      response["Reason for move"][0] || "",
+      "Loc: " + newLocation + " | Dept: " + newDept + " | Reason: " + (response["Reason for move"][0] || "not given"),
+      submittedBy(response),
       "Form 4"
     ]);
   }
@@ -290,7 +286,7 @@ function handleLocationChange(e) {
 // Updates Last Updated timestamp, flags broken devices
 
 function handleMonthlyVerification(e) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getMasterSpreadsheet();
   var assetsSheet = ss.getSheetByName(TABS.ASSETS);
   var response = e.namedValues;
 
@@ -336,7 +332,7 @@ function handleMonthlyVerification(e) {
 // Clears assigned user, marks Spare, logs to Change History
 
 function handleEmployeeExit(e) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getMasterSpreadsheet();
   var assetsSheet = ss.getSheetByName(TABS.ASSETS);
   var historySheet = ss.getSheetByName(TABS.CHANGE_HISTORY);
   var response = e.namedValues;
@@ -358,8 +354,9 @@ function handleEmployeeExit(e) {
       response["Serial number"][0] || "",
       "Employee Exit — Device Return",
       "User: " + oldUser,
-      "User: SPARE | Condition: " + (response["Device condition at return"][0] || ""),
-      (response["Employee name (leaving)"][0] || "") + " left the company",
+      "User: SPARE | Condition: " + (response["Device condition at return"][0] || "") +
+        " | " + (response["Employee name (leaving)"][0] || "Employee") + " left the company",
+      submittedBy(response),
       "Form 6"
     ]);
   }

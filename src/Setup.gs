@@ -15,6 +15,7 @@ function createAllForms() {
   // Step 1: Create the ONE master spreadsheet
   var ss = SpreadsheetApp.create("IT Asset Tracking — " + CONFIG.ORG_NAME);
   var ssId = ss.getId();
+  PropertiesService.getScriptProperties().setProperty("MASTER_SHEET_ID", ssId);
   Logger.log("MASTER SPREADSHEET CREATED");
   Logger.log("Sheet: https://docs.google.com/spreadsheets/d/" + ssId);
   Logger.log("");

@@ -31,10 +31,10 @@ var BULK_COL = {
 // ── Run this to create the Bulk Import tab ──────────────────
 
 function setupBulkImportTab() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getMasterSpreadsheet();
 
   if (ss.getSheetByName(TABS.BULK_IMPORT)) {
-    SpreadsheetApp.getUi().alert(
+    notify(
       "Bulk Import tab already exists. Delete it first if you want to start fresh."
     );
     return;
@@ -119,7 +119,7 @@ function setupBulkImportTab() {
     "  Red headers (M-N) = auto-filled by script, DO NOT TYPE"
   );
 
-  SpreadsheetApp.getUi().alert(
+  notify(
     "Bulk Import tab created!\n\n" +
     "1. Paste your existing device data into columns A-I\n" +
     "2. Fill column J (Status) — usually 'Active'\n" +
@@ -131,23 +131,23 @@ function setupBulkImportTab() {
 // ── Run this after pasting your existing inventory data ─────
 
 function processBulkImport() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getMasterSpreadsheet();
   var bulkSheet = ss.getSheetByName(TABS.BULK_IMPORT);
   var assetsSheet = ss.getSheetByName(TABS.ASSETS);
   var changeSheet = ss.getSheetByName(TABS.CHANGE_HISTORY);
 
   if (!bulkSheet) {
-    SpreadsheetApp.getUi().alert("Bulk Import tab not found. Run setupBulkImportTab first.");
+    notify("Bulk Import tab not found. Run setupBulkImportTab first.");
     return;
   }
   if (!assetsSheet) {
-    SpreadsheetApp.getUi().alert("Assets tab not found.");
+    notify("Assets tab not found.");
     return;
   }
 
   var data = bulkSheet.getDataRange().getValues();
   if (data.length <= 1) {
-    SpreadsheetApp.getUi().alert("No data found. Paste your data first.");
+    notify("No data found. Paste your data first.");
     return;
   }
 
@@ -301,21 +301,20 @@ function processBulkImport() {
 
   summary += "\n\nGreen = imported | Red = duplicate | ERROR in col N = fix and re-run";
 
-  SpreadsheetApp.getUi().alert(summary);
-  Logger.log(summary);
+  notify(summary);
 }
 
 
 // ── Clear Bulk Import tab for reuse ─────────────────────────
 
 function clearBulkImportTab() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getMasterSpreadsheet();
   var sheet = ss.getSheetByName(TABS.BULK_IMPORT);
   if (!sheet) {
-    SpreadsheetApp.getUi().alert("Bulk Import tab not found.");
+    notify("Bulk Import tab not found.");
     return;
   }
   var lastRow = sheet.getLastRow();
   if (lastRow > 1) sheet.deleteRows(2, lastRow - 1);
-  SpreadsheetApp.getUi().alert("Bulk Import tab cleared.");
+  notify("Bulk Import tab cleared.");
 }

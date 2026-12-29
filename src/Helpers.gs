@@ -48,3 +48,37 @@ function padNumber(num) {
   if (num < 100) return "0" + num;
   return "" + num;
 }
+
+// The master spreadsheet. A standalone project has no "active" spreadsheet,
+// so createAllForms saves the ID and everything else looks it up here.
+function getMasterSpreadsheet() {
+  var id = PropertiesService.getScriptProperties().getProperty("MASTER_SHEET_ID");
+  var ss = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error("No master spreadsheet yet. Run createAllForms first.");
+  return ss;
+}
+
+// Pop-up when run from the sheet, execution log when run from the editor
+function notify(message) {
+  Logger.log(message);
+  try {
+    SpreadsheetApp.getUi().alert(message);
+  } catch (err) { /* no sheet window is open; the log has it */ }
+}
+
+// Email of the person who submitted the form, when the form collects it
+function submittedBy(response) {
+  return (response["Email Address"] || [""])[0] || "Not recorded";
+}
+
+// Write a value next to a form response, reusing the column if it exists
+function writeResponseNote(e, header, value) {
+  var sheet = e.range.getSheet();
+  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var col = headers.indexOf(header) + 1;
+  if (!col) {
+    col = headers.length + 1;
+    sheet.getRange(1, col).setValue(header).setFontWeight("bold");
+  }
+  sheet.getRange(e.range.getRow(), col).setValue(value);
+}

@@ -46,7 +46,7 @@ var CONFIG = {
     "HP", "Dell", "Lenovo", "Apple", "Acer", "Asus",
     "Samsung", "Microsoft (Surface)", "Toshiba", "Sony",
     "LG", "Fujitsu", "Huawei", "MSI", "Canon", "Epson",
-    "Brother", "Zebranics", "Assembled", "Other"
+    "Brother", "Zebra", "Assembled", "Other"
   ]
 
 };

@@ -12,10 +12,16 @@ function createAllForms() {
   Logger.log("IT ASSET TRACKING SYSTEM — " + CONFIG.ORG_NAME);
   Logger.log("============================================\n");
 
+  // A second run would leave the spreadsheet in use without its forms
+  if (PropertiesService.getScriptProperties().getProperty("MASTER_SHEET_ID")) {
+    throw new Error("The forms already exist: " + getMasterSpreadsheet().getUrl() +
+      " To start over with an empty system, delete MASTER_SHEET_ID in Project Settings > Script Properties.");
+  }
+
   // Step 1: Create the ONE master spreadsheet
   var ss = SpreadsheetApp.create("IT Asset Tracking — " + CONFIG.ORG_NAME);
   var ssId = ss.getId();
-  PropertiesService.getScriptProperties().setProperty("MASTER_SHEET_ID", ssId);
+  var firstSheet = ss.getSheets()[0];
   Logger.log("MASTER SPREADSHEET CREATED");
   Logger.log("Sheet: https://docs.google.com/spreadsheets/d/" + ssId);
   Logger.log("");
@@ -37,26 +43,19 @@ function createAllForms() {
     // Build the form
     var form = fb.builder();
 
-    // Link form to the master spreadsheet
+    // Link form to the master spreadsheet, and rename the tab Google adds for it.
+    // Its first name depends on the language, so look for the tab that was not there before.
+    var known = getSheetIds(ssId);
     form.setDestination(FormApp.DestinationType.SPREADSHEET, ssId);
-
-    // Wait for Google to create the response tab
-    Utilities.sleep(5000);
-
-    // Re-open spreadsheet fresh to see the new tab
-    var freshSS = SpreadsheetApp.openById(ssId);
-    var allSheets = freshSS.getSheets();
-
-    // Find the tab Google just created — it's named "Form Responses N"
-    // Previous ones are already renamed, so the first "Form Responses" we find
-    // is always the new one
-    for (var j = 0; j < allSheets.length; j++) {
-      var sName = allSheets[j].getName();
-      if (sName.indexOf("Form Responses") === 0) {
-        allSheets[j].setName(fb.tabName);
-        break;
-      }
+    var responseSheet = null;
+    for (var attempt = 0; attempt < 15 && !responseSheet; attempt++) {
+      Utilities.sleep(2000);
+      responseSheet = SpreadsheetApp.openById(ssId).getSheets().filter(function (sheet) {
+        return known.indexOf(sheet.getSheetId()) === -1;
+      })[0];
     }
+    if (!responseSheet) throw new Error("Google did not add a response tab for " + fb.tabName + ". Please run createAllForms again.");
+    responseSheet.setName(fb.tabName);
 
     Logger.log("--- " + fb.tabName + " ---");
     Logger.log("Form (fill):  " + form.getPublishedUrl());
@@ -71,15 +70,17 @@ function createAllForms() {
   finalSS.insertSheet(TABS.CHANGE_HISTORY);
   finalSS.insertSheet(TABS.REPAIR_HISTORY);
 
-  // Delete default "Sheet1"
-  var defaultSheet = finalSS.getSheetByName("Sheet1");
-  if (defaultSheet) finalSS.deleteSheet(defaultSheet);
+  // Delete the empty tab every new spreadsheet starts with
+  finalSS.deleteSheet(finalSS.getSheetByName(firstSheet.getName()));
 
   // Set up headers on master tabs
   setupAssetsTab(finalSS.getSheetByName(TABS.ASSETS));
   setupUsersTab(finalSS.getSheetByName(TABS.USERS));
   setupChangeHistoryTab(finalSS.getSheetByName(TABS.CHANGE_HISTORY));
   setupRepairHistoryTab(finalSS.getSheetByName(TABS.REPAIR_HISTORY));
+
+  // Only now, so a run that was cut off can simply be started again
+  PropertiesService.getScriptProperties().setProperty("MASTER_SHEET_ID", ssId);
 
   Logger.log("============================================");
   Logger.log("ALL 7 FORMS CREATED SUCCESSFULLY");
@@ -103,13 +104,19 @@ function createAllForms() {
 }
 
 
+function getSheetIds(ssId) {
+  return SpreadsheetApp.openById(ssId).getSheets().map(function (sheet) { return sheet.getSheetId(); });
+}
+
+
 // ── MASTER TAB HEADERS ──────────────────────────────────────
 
 function setupAssetsTab(sheet) {
   var headers = [
     "Asset ID","Device Type","Serial Number","Brand","Model",
     "Assigned User","Department","Location","Status",
-    "Printer Type","Registration Date","Last Updated","Notes"
+    "Printer Type","Registration Date","Last Updated","Notes",
+    "Last Verified"
   ];
   sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
   sheet.setFrozenRows(1);

@@ -68,6 +68,9 @@ function setupBulkImportTab() {
   sheet.getRange(1, 12).setBackground("#cccccc");           // Grey = spacer
   sheet.getRange(1, 13, 1, 2).setBackground("#d9534f");    // Red = auto, don't touch
 
+  // Plain text, or 0012 loses its zeros and 12-05 turns into a date when pasted
+  sheet.getRange(1, 1, sheet.getMaxRows(), 11).setNumberFormat("@");
+
   // Column widths
   sheet.setColumnWidth(1, 200);
   sheet.setColumnWidth(2, 180);
@@ -131,190 +134,141 @@ function setupBulkImportTab() {
 // ── Run this after pasting your existing inventory data ─────
 
 function processBulkImport() {
-  var ss = getMasterSpreadsheet();
-  var bulkSheet = ss.getSheetByName(TABS.BULK_IMPORT);
-  var assetsSheet = ss.getSheetByName(TABS.ASSETS);
-  var changeSheet = ss.getSheetByName(TABS.CHANGE_HISTORY);
-
+  var bulkSheet = getMasterSpreadsheet().getSheetByName(TABS.BULK_IMPORT);
   if (!bulkSheet) {
     notify("Bulk Import tab not found. Run setupBulkImportTab first.");
     return;
   }
-  if (!assetsSheet) {
-    notify("Assets tab not found.");
-    return;
+
+  // Take turns with the form handlers, or both could give out the same Asset ID
+  var lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  var summary;
+  try {
+    summary = importRows(bulkSheet, getMasterTab(TABS.ASSETS), getMasterTab(TABS.CHANGE_HISTORY));
+    SpreadsheetApp.flush();
+  } finally {
+    lock.releaseLock();
   }
-
-  var data = bulkSheet.getDataRange().getValues();
-  if (data.length <= 1) {
-    notify("No data found. Paste your data first.");
-    return;
-  }
-
-  // Find highest existing Asset IDs
-  var existingData = assetsSheet.getDataRange().getValues();
-  var maxLT = 0, maxDT = 0, maxPR = 0;
-  var existingSerials = {};
-
-  for (var i = 1; i < existingData.length; i++) {
-    var aid = existingData[i][0].toString().toUpperCase();
-    var ser = existingData[i][2].toString().trim().toUpperCase();
-    if (ser) existingSerials[ser] = aid;
-
-    if (aid.indexOf("LT") === 0) {
-      var n = parseInt(aid.replace("LT", ""), 10);
-      if (n > maxLT) maxLT = n;
-    } else if (aid.indexOf("DT") === 0) {
-      var n = parseInt(aid.replace("DT", ""), 10);
-      if (n > maxDT) maxDT = n;
-    } else if (aid.indexOf("PR") === 0) {
-      var n = parseInt(aid.replace("PR", ""), 10);
-      if (n > maxPR) maxPR = n;
-    }
-  }
-
-  // Process each row
-  var newRows = [];
-  var skipped = 0;
-  var duplicates = 0;
-  var errors = [];
-  var now = new Date();
-  var timestamp = Utilities.formatDate(now, Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
-
-  for (var i = 1; i < data.length; i++) {
-    var row = data[i];
-    var email       = row[BULK_COL.EMAIL].toString().trim();
-    var fullName    = row[BULK_COL.NAME].toString().trim();
-    var department  = row[BULK_COL.DEPT].toString().trim();
-    var location    = row[BULK_COL.LOCATION].toString().trim();
-    var deviceType  = row[BULK_COL.DEVICE_TYPE].toString().trim();
-    var printerType = row[BULK_COL.PRINTER_TYPE].toString().trim();
-    var serial      = row[BULK_COL.SERIAL].toString().trim().toUpperCase();
-    var brand       = row[BULK_COL.BRAND].toString().trim();
-    var model       = row[BULK_COL.MODEL].toString().trim();
-    var status      = row[BULK_COL.STATUS].toString().trim();
-    var notes       = row[BULK_COL.NOTES].toString().trim();
-    var processed   = row[BULK_COL.PROCESSED] ? row[BULK_COL.PROCESSED].toString().trim() : "";
-
-    // Skip empty rows
-    if (!serial && !fullName && !deviceType) continue;
-
-    // Skip already processed
-    if (processed === "YES") { skipped++; continue; }
-
-    // Validate
-    if (!serial) {
-      errors.push("Row " + (i + 1) + ": No serial (" + fullName + ")");
-      bulkSheet.getRange(i + 1, BULK_COL.PROCESSED + 1).setValue("ERROR — no serial");
-      continue;
-    }
-    if (!deviceType) {
-      errors.push("Row " + (i + 1) + ": No device type (" + fullName + ")");
-      bulkSheet.getRange(i + 1, BULK_COL.PROCESSED + 1).setValue("ERROR — no device type");
-      continue;
-    }
-    if (!status) status = "Active";
-
-    // Duplicate check — existing Assets
-    if (existingSerials[serial]) {
-      duplicates++;
-      bulkSheet.getRange(i + 1, BULK_COL.PROCESSED + 1).setValue("DUPLICATE — " + existingSerials[serial]);
-      bulkSheet.getRange(i + 1, 1, 1, 14).setBackground("#FFD2D2");
-      continue;
-    }
-
-    // Duplicate check — within this import batch
-    if (existingSerials[serial + "_BULK"]) {
-      duplicates++;
-      bulkSheet.getRange(i + 1, BULK_COL.PROCESSED + 1).setValue("DUPLICATE in import");
-      bulkSheet.getRange(i + 1, 1, 1, 14).setBackground("#FFD2D2");
-      continue;
-    }
-
-    // Assign Asset ID
-    var assetId = "";
-    var devUpper = deviceType.charAt(0).toUpperCase() + deviceType.slice(1).toLowerCase();
-
-    if (devUpper === "Laptop") {
-      maxLT++;
-      assetId = "LT" + padNumber(maxLT);
-    } else if (devUpper === "Desktop") {
-      maxDT++;
-      assetId = "DT" + padNumber(maxDT);
-    } else if (devUpper === "Printer") {
-      maxPR++;
-      assetId = "PR" + padNumber(maxPR);
-    } else {
-      errors.push("Row " + (i + 1) + ": Bad device type '" + deviceType + "'");
-      bulkSheet.getRange(i + 1, BULK_COL.PROCESSED + 1).setValue("ERROR — bad device type");
-      continue;
-    }
-
-    // Mark processed
-    bulkSheet.getRange(i + 1, BULK_COL.ASSET_ID + 1).setValue(assetId);
-    bulkSheet.getRange(i + 1, BULK_COL.PROCESSED + 1).setValue("YES");
-    bulkSheet.getRange(i + 1, 1, 1, 14).setBackground("#D4EDDA");
-
-    existingSerials[serial] = assetId;
-    existingSerials[serial + "_BULK"] = true;
-
-    // Build Assets row
-    newRows.push([
-      assetId, devUpper, serial, brand, model,
-      fullName, department, location, status,
-      printerType, timestamp, timestamp, notes
-    ]);
-
-    // Log to Change History
-    if (changeSheet) {
-      changeSheet.appendRow([
-        timestamp, assetId, serial,
-        "Bulk Import — Initial Registration",
-        "",
-        "Registered to " + (fullName || "SPARE"),
-        email || "Bulk Import Script",
-        "Bulk Import"
-      ]);
-    }
-  }
-
-  // Write all rows to Assets at once
-  if (newRows.length > 0) {
-    var lastRow = assetsSheet.getLastRow();
-    assetsSheet.getRange(lastRow + 1, 1, newRows.length, 13).setValues(newRows);
-  }
-
-  // Summary
-  var summary =
-    "BULK IMPORT COMPLETE\n\n" +
-    "Imported: " + newRows.length + " devices\n" +
-    "  Laptops:  LT001–LT" + padNumber(maxLT) + " (" + maxLT + ")\n" +
-    "  Desktops: DT001–DT" + padNumber(maxDT) + " (" + maxDT + ")\n" +
-    "  Printers: PR001–PR" + padNumber(maxPR) + " (" + maxPR + ")\n\n" +
-    "Skipped (already done): " + skipped + "\n" +
-    "Duplicates: " + duplicates + "\n" +
-    "Errors: " + errors.length + "\n";
-
-  if (errors.length > 0) {
-    summary += "\nERRORS:\n" + errors.join("\n");
-  }
-
-  summary += "\n\nGreen = imported | Red = duplicate | ERROR in col N = fix and re-run";
-
   notify(summary);
 }
 
+function importRows(bulkSheet, assetsSheet, changeSheet) {
+  var data = bulkSheet.getDataRange().getValues();
+  if (data.length <= 1) return "No data found. Paste your data first.";
 
-// ── Clear Bulk Import tab for reuse ─────────────────────────
+  var assets = assetsSheet.getDataRange().getValues();
+  var prefixes = { Laptop: "LT", Desktop: "DT", Printer: "PR" };
+  var highest = {};
+  var known = Object.create(null); // serial → Asset ID
+  DEVICE_TYPES.forEach(function (type) { highest[type] = highestAssetNumber(assets, prefixes[type]); });
+  assets.slice(1).forEach(function (row) {
+    if (tidyCode(row[2])) known[tidyCode(row[2])] = row[0];
+  });
+
+  var newAssets = [], newHistory = [], marks = [], colours = [], errors = [];
+  var skipped = 0, duplicates = 0;
+  var now = new Date();
+
+  for (var i = 1; i < data.length; i++) {
+    var cells = data[i].map(function (cell) { return String(cell).trim(); });
+    var serial = (cells[BULK_COL.SERIAL] || "").toUpperCase();
+    var fullName = userName(cells[BULK_COL.NAME] || "");
+    var mark = [cells[BULK_COL.ASSET_ID] || "", cells[BULK_COL.PROCESSED] || ""];
+    var colour = null;
+
+    if (!serial && !cells[BULK_COL.NAME] && !cells[BULK_COL.DEVICE_TYPE]) {
+      // empty row
+    } else if (mark[1] === "YES") {
+      skipped++;
+      colour = "#D4EDDA";
+    } else {
+      var type = findInList(DEVICE_TYPES, cells[BULK_COL.DEVICE_TYPE]);
+      var status = findInList(DEVICE_STATUS, cells[BULK_COL.STATUS] || "Active");
+      var problem = !serial ? "no serial"
+        : !cells[BULK_COL.DEVICE_TYPE] ? "no device type"
+        : !type ? "bad device type '" + cells[BULK_COL.DEVICE_TYPE] + "'"
+        : !status ? "bad status '" + cells[BULK_COL.STATUS] + "'" : "";
+
+      if (problem) {
+        errors.push("Row " + (i + 1) + ": " + problem + (fullName ? " (" + fullName + ")" : ""));
+        mark = ["", "ERROR — " + problem];
+        colour = "#FFD2D2";
+      } else if (known[tidyCode(serial)]) {
+        duplicates++;
+        mark = ["", "DUPLICATE — " + known[tidyCode(serial)]];
+        colour = "#FFD2D2";
+      } else {
+        highest[type]++;
+        var assetId = prefixes[type] + padNumber(highest[type]);
+        known[tidyCode(serial)] = assetId;
+        mark = [assetId, "YES"];
+        colour = "#D4EDDA";
+
+        newAssets.push([
+          assetId, type, asText(serial),
+          asText(cells[BULK_COL.BRAND]), asText(cells[BULK_COL.MODEL]),
+          asText(fullName), asText(cells[BULK_COL.DEPT]), asText(cells[BULK_COL.LOCATION]), status,
+          type === "Printer" ? asText(cells[BULK_COL.PRINTER_TYPE]) : "",
+          now, now, asText(cells[BULK_COL.NOTES])
+        ]);
+        newHistory.push([
+          now, assetId, asText(serial), "Bulk Import — Initial Registration", "",
+          asText("Registered to " + (fullName || "SPARE")),
+          asText(cells[BULK_COL.EMAIL] || "Bulk Import Script"), "Bulk Import"
+        ]);
+      }
+    }
+    marks.push(mark);
+    colours.push(data[0].map(function () { return colour; }));
+  }
+
+  // Assets first and the marks last: if Google stops the script in between,
+  // running it again finds the devices in Assets instead of losing them.
+  appendRows(assetsSheet, newAssets);
+  appendRows(changeSheet, newHistory);
+  bulkSheet.getRange(2, BULK_COL.ASSET_ID + 1, marks.length, 2).setValues(marks);
+  bulkSheet.getRange(2, 1, colours.length, data[0].length).setBackgrounds(colours);
+
+  var perType = DEVICE_TYPES.map(function (type) {
+    return "  " + type + "s: " + newAssets.filter(function (row) { return row[1] === type; }).length;
+  });
+  return "BULK IMPORT COMPLETE\n\n" +
+    "Imported: " + newAssets.length + " devices\n" + perType.join("\n") + "\n\n" +
+    "Skipped (already done): " + skipped + "\n" +
+    "Duplicates: " + duplicates + "\n" +
+    "Errors: " + errors.length + "\n" +
+    (errors.length ? "\nERRORS:\n" + errors.join("\n") : "") +
+    "\n\nGreen = imported | Red = look at column N, fix the row and run again";
+}
+
+function appendRows(sheet, rows) {
+  if (rows.length) sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, rows[0].length).setValues(rows);
+}
+
+
+// ── Empty the Bulk Import tab for reuse ─────────────────────
+// Rows that are not imported yet stay.
 
 function clearBulkImportTab() {
-  var ss = getMasterSpreadsheet();
-  var sheet = ss.getSheetByName(TABS.BULK_IMPORT);
+  var sheet = getMasterSpreadsheet().getSheetByName(TABS.BULK_IMPORT);
   if (!sheet) {
     notify("Bulk Import tab not found.");
     return;
   }
-  var lastRow = sheet.getLastRow();
-  if (lastRow > 1) sheet.deleteRows(2, lastRow - 1);
-  notify("Bulk Import tab cleared.");
+  var rows = sheet.getDataRange().getValues().slice(1);
+  if (!rows.length) {
+    notify("The Bulk Import tab is empty already.");
+    return;
+  }
+  var width = rows[0].length;
+  var kept = rows.filter(function (row) {
+    return row[BULK_COL.PROCESSED] !== "YES" && row.some(function (cell) { return cell !== ""; });
+  });
+  var count = kept.length;
+  while (kept.length < rows.length) kept.push(new Array(width).fill(""));
+
+  // Written over in one go. Deleting the rows would take the dropdowns with them.
+  sheet.getRange(2, 1, rows.length, width).setBackground(null).setValues(kept);
+  notify("Bulk Import tab cleared." + (count ? " Kept " + count + " rows that are not imported yet." : ""));
 }

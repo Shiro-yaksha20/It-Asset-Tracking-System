@@ -88,7 +88,9 @@ click **Run**. Approve the permissions prompt the first time.
 
 1. `createAllForms` — creates the 7 forms + master spreadsheet, and remembers
    which spreadsheet it made. Check the execution log for the links.
-2. `setupTriggers` — activates automatic routing for form submissions.
+   The log also shows a **link for QR labels**, see below.
+2. `setupTriggers` — activates automatic routing for form submissions, and a
+   monthly mail to IT with the devices nobody has checked yet.
 3. `setupBulkImportTab` — (optional) creates the Bulk Import tab if you
    want to onboard existing inventory in bulk.
 
@@ -101,7 +103,35 @@ click **Run**. Approve the permissions prompt the first time.
    open/paste directly into the tab as a test run before using real data).
 3. Fill in the **Status** column (usually `Active`)
 4. Run `processBulkImport` — this assigns Asset IDs and pushes everything
-   into the Assets tab
+   into the Assets tab. Rows with a mistake turn red and say what is wrong in
+   column N. Fix them and run it again, finished rows are not added twice.
+5. Run `clearBulkImportTab` before the next batch. Rows that are not imported
+   yet stay.
+
+### 5. (Optional) QR labels
+
+The log of `createAllForms` shows a link that ends in `{id}`. Paste it into the
+[Asset Label Generator](https://github.com/Shiro-yaksha20/Asset-Label-Generator)
+as the QR code link, and give it your Assets tab as a file. Scanning a label
+then opens the monthly check with the Asset ID filled in.
+
+---
+
+## When something does not match
+
+Every form asks for the Asset ID and the serial number. If they do not belong
+together, or the Asset ID does not exist, nothing changes in the Assets tab.
+The response turns red, column **IT Status** says why, and IT gets a mail.
+
+A monthly check never moves a device. If the user, department or location on the
+form differ from the Assets tab, the response turns red and shows the difference.
+
+---
+
+## Updating from an older version
+
+Replace the script files and run `setupTriggers` once more. Do not run
+`createAllForms` again: your forms and your spreadsheet stay as they are.
 
 ---
 
@@ -121,7 +151,15 @@ src/
 sample-data/
   sample-bulk-import.csv        Example rows for the Bulk Import tab
 tests/
-  handlers.test.js              Runs the form handlers in Node (`node --test`)
+  fake-google.js                Stand-in for Google Sheets and Forms
+  handlers.test.js              The form handlers
+  setup.test.js                 Setup, forms and bulk import
+```
+
+Run the tests with Node 22, nothing to install:
+
+```
+node --test tests/*.test.js
 ```
 
 

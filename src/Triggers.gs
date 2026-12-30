@@ -8,10 +8,10 @@
 
 
 function setupTriggers() {
-  // Replace our own trigger if it exists, and leave any others alone
+  // Replace our own triggers if they exist, and leave any others alone
   var triggers = ScriptApp.getProjectTriggers();
   for (var i = 0; i < triggers.length; i++) {
-    if (triggers[i].getHandlerFunction() === "onAnyFormSubmit") {
+    if (["onAnyFormSubmit", "sendVerificationReport"].indexOf(triggers[i].getHandlerFunction()) > -1) {
       ScriptApp.deleteTrigger(triggers[i]);
     }
   }
@@ -23,8 +23,12 @@ function setupTriggers() {
     .onFormSubmit()
     .create();
 
+  // On the 25th there is still time to check the devices that are left
+  ScriptApp.newTrigger("sendVerificationReport").timeBased().onMonthDay(25).atHour(9).create();
+
   Logger.log("Trigger set up successfully.");
   Logger.log("Every form submission will now be routed automatically.");
+  Logger.log("On the 25th of each month IT gets a list of devices nobody has checked yet.");
 }
 
 
@@ -33,9 +37,9 @@ function setupTriggers() {
 function onAnyFormSubmit(e) {
   // One submission at a time, so two registrations cannot get the same Asset ID
   var lock = LockService.getScriptLock();
+  var sheetName = e.range.getSheet().getName();
   try {
     lock.waitLock(30000);
-    var sheetName = e.range.getSheet().getName();
 
     if (sheetName === TABS.FORM1) handleAssetRegistration(e);
     if (sheetName === TABS.FORM2) handleAssetUpdate(e);
@@ -43,25 +47,83 @@ function onAnyFormSubmit(e) {
     if (sheetName === TABS.FORM4) handleLocationChange(e);
     if (sheetName === TABS.FORM5) handleMonthlyVerification(e);
     if (sheetName === TABS.FORM6) handleEmployeeExit(e);
-    // Form 7 (Hardware Specs) is reference data — no routing needed
+    // Form 7 (Hardware Specs) is reference data: only check that the device exists
+    if (sheetName === TABS.FORM7) findReportedAsset(e, getMasterTab(TABS.ASSETS));
 
   } catch (err) {
     Logger.log("ERROR in onAnyFormSubmit: " + err.message);
-    // Send error alert to IT
-    try {
-      GmailApp.sendEmail(
-        CONFIG.IT_EMAIL,
-        "[IT Asset System] Script Error",
-        "An error occurred processing a form submission:\n\n" +
-        "Error: " + err.message + "\n" +
-        "Time: " + new Date().toString()
-      );
-    } catch (emailErr) {
-      Logger.log("Could not send error email: " + emailErr.message);
-    }
+    alertIT("[IT Asset System] Script Error",
+      "A form submission could not be processed. Please check it by hand.\n\n" +
+      "Where: " + sheetName + ", row " + e.range.getRow() + "\n" +
+      "Error: " + err.message);
+    try { flagResponse(e, "ERROR — " + err.message); } catch (markErr) { Logger.log(markErr.message); }
   } finally {
-    lock.releaseLock();
+    // Save everything first, or the next submission may still see the old Assets tab
+    try { SpreadsheetApp.flush(); } finally { lock.releaseLock(); }
   }
+}
+
+
+// ── SHARED STEPS ────────────────────────────────────────────
+
+// The device a form is about, or null if the Asset ID and serial number do not
+// match one in Assets. Then IT is told, because the person who sent the form
+// has already seen "recorded".
+function findReportedAsset(e, assetsSheet) {
+  var response = e.namedValues;
+  var id = tidyCode(answer(response, "Asset ID"));
+  var serial = answer(response, "Serial number");
+  var data = assetsSheet.getDataRange().getValues();
+  var problem = "NOT FOUND — there is no asset " + id;
+
+  for (var i = 1; i < data.length; i++) {
+    if (tidyCode(data[i][0]) !== id) continue;
+    if (tidyCode(data[i][2]) === tidyCode(serial)) {
+      return {
+        row: i + 1, id: id, serial: data[i][2],
+        user: data[i][5], department: data[i][6], location: data[i][7], status: data[i][8]
+      };
+    }
+    problem = "WRONG SERIAL — " + id + " has another serial number than " + serial;
+    break;
+  }
+
+  flagResponse(e, problem);
+  var where = e.range.getSheet().getName() + ", row " + e.range.getRow();
+  alertIT("[IT Asset] Form not applied — " + (id || "no Asset ID"),
+    "A form was sent for a device that does not match the Assets tab, so nothing was changed there.\n\n" +
+    "Problem: " + problem + "\n" +
+    "Where: " + where + "\n" +
+    "Submitted by: " + submittedBy(response));
+  return null;
+}
+
+// Write the new values to Assets. The history comes first, so no change is without a record.
+function changeAsset(assetsSheet, asset, changes) {
+  var columns = { user: 6, department: 7, location: 8, status: 9 };
+  for (var key in changes) {
+    if (changes[key] !== asset[key]) {
+      assetsSheet.getRange(asset.row, columns[key]).setValue(asText(changes[key]));
+    }
+  }
+  assetsSheet.getRange(asset.row, 12).setValue(new Date());
+}
+
+function logChange(e, asset, type, before, after) {
+  getMasterTab(TABS.CHANGE_HISTORY).appendRow([
+    new Date(), asset.id, asText(String(asset.serial)), type,
+    asText(before), asText(after),
+    submittedBy(e.namedValues), e.range.getSheet().getName()
+  ]);
+}
+
+function reportMissing(asset, source) {
+  alertIT("[IT Asset] DEVICE MISSING — " + asset.id,
+    source + "\n\n" +
+    "Asset ID: " + asset.id + "\n" +
+    "Serial number: " + asset.serial + "\n" +
+    "User: " + (asset.user || "nobody") + "\n" +
+    "Location: " + (asset.location || "unknown"));
 }
 
 
@@ -69,74 +131,45 @@ function onAnyFormSubmit(e) {
 // Auto-generates Asset ID, writes to Assets tab
 
 function handleAssetRegistration(e) {
-  var ss = getMasterSpreadsheet();
-  var assetsSheet = ss.getSheetByName(TABS.ASSETS);
-  var historySheet = ss.getSheetByName(TABS.CHANGE_HISTORY);
+  var assetsSheet = getMasterTab(TABS.ASSETS);
   var response = e.namedValues;
+  var deviceType = answer(response, "Device type");
+  var serial = answer(response, "Serial number").toUpperCase();
 
-  // Determine prefix based on device type
-  var deviceType = response["Device type"][0];
-  var prefix = deviceType === "Laptop" ? "LT" :
-               deviceType === "Desktop" ? "DT" : "PR";
-
-  // Auto-generate next Asset ID
-  var assetId = generateNextAssetId(assetsSheet, prefix);
-
-  // Check for duplicate serial
-  var serial = response["Serial number"][0].trim().toUpperCase();
   if (isDuplicateSerial(assetsSheet, serial)) {
-    // Flag duplicate in the form response tab
-    writeResponseNote(e, "IT Status", "DUPLICATE — " + serial);
-    var formSheet = e.range.getSheet();
-    formSheet.getRange(e.range.getRow(), 1, 1, formSheet.getLastColumn()).setBackground("#FFD2D2");
-
-    // Email alert
-    try {
-      GmailApp.sendEmail(CONFIG.IT_EMAIL,
-        "[IT Asset] Duplicate Serial Blocked — " + serial,
-        "A registration was blocked because serial " + serial +
-        " already exists in the Assets tab.\n\n" +
-        "Submitted by: " + (response["Assigned user (full name)"][0] || "unknown") +
-        "\nDevice type: " + deviceType +
-        "\nTime: " + new Date().toString()
-      );
-    } catch (err) { Logger.log("Email failed: " + err.message); }
+    flagResponse(e, "DUPLICATE — " + serial);
+    alertIT("[IT Asset] Duplicate Serial Blocked — " + serial,
+      "A registration was blocked because serial " + serial +
+      " already exists in the Assets tab.\n\n" +
+      "Submitted by: " + submittedBy(response) +
+      "\nDevice type: " + deviceType);
     return;
   }
 
-  // Build row for Assets tab
-  var newRow = [
+  var prefix = deviceType === "Laptop" ? "LT" :
+               deviceType === "Desktop" ? "DT" : "PR";
+  var assetId = generateNextAssetId(assetsSheet, prefix);
+  var user = userName(answer(response, "Assigned user (full name)"));
+
+  assetsSheet.appendRow([
     assetId,
     deviceType,
-    serial,
-    response["Brand / manufacturer"][0] || "",
-    response["Model name (if known)"][0] || "",
-    response["Assigned user (full name)"][0] || "",
-    response["Department"][0] || "",
-    response["Location"][0] || "",
-    response["Device status"][0] || "Active",
-    response["Printer type"] ? (response["Printer type"][0] || "") : "",
+    asText(serial),
+    asText(answer(response, "Brand / manufacturer")),
+    asText(answer(response, "Model name (if known)")),
+    asText(user),
+    asText(answer(response, "Department")),
+    asText(answer(response, "Location")),
+    answer(response, "Device status") || "Active",
+    deviceType === "Printer" ? answer(response, "Printer type") : "",
     new Date(),
     new Date(),
-    response["Notes"][0] || ""
-  ];
-
-  assetsSheet.appendRow(newRow);
+    asText(answer(response, "Notes"))
+  ]);
 
   // Write Asset ID back to form response tab for reference
   writeResponseNote(e, "Asset ID", assetId);
-
-  // Log to Change History
-  if (historySheet) {
-    historySheet.appendRow([
-      new Date(), assetId, serial,
-      "New Registration",
-      "",
-      "Registered to " + (response["Assigned user (full name)"][0] || "SPARE"),
-      submittedBy(response),
-      "Form 1"
-    ]);
-  }
+  logChange(e, { id: assetId, serial: serial }, "New Registration", "", "Registered to " + (user || "SPARE"));
 
   Logger.log("Registered: " + assetId + " — " + serial);
 }
@@ -146,50 +179,25 @@ function handleAssetRegistration(e) {
 // Updates existing row in Assets, logs old→new in Change History
 
 function handleAssetUpdate(e) {
-  var ss = getMasterSpreadsheet();
-  var assetsSheet = ss.getSheetByName(TABS.ASSETS);
-  var historySheet = ss.getSheetByName(TABS.CHANGE_HISTORY);
+  var assetsSheet = getMasterTab(TABS.ASSETS);
   var response = e.namedValues;
+  var asset = findReportedAsset(e, assetsSheet);
+  if (!asset) return;
 
-  var assetId = response["Asset ID"][0].trim().toUpperCase();
-  var row = findAssetRow(assetsSheet, assetId);
-  if (!row) {
-    Logger.log("Asset Update: ID not found — " + assetId);
-    return;
-  }
+  var changes = {
+    user: userName(answer(response, "New user (full name)")),
+    department: answer(response, "New department"),
+    location: answer(response, "New location"),
+    status: answer(response, "New status")
+  };
 
-  var data = assetsSheet.getDataRange().getValues();
-  var oldUser     = data[row - 1][5];
-  var oldDept     = data[row - 1][6];
-  var oldLocation = data[row - 1][7];
-  var oldStatus   = data[row - 1][8];
+  logChange(e, asset, "Asset Update",
+    "User: " + asset.user + " | Dept: " + asset.department + " | Loc: " + asset.location + " | Status: " + asset.status,
+    "User: " + changes.user + " | Dept: " + changes.department + " | Loc: " + changes.location + " | Status: " + changes.status +
+      " | Reason: " + (answer(response, "Reason for change") || "not given"));
+  changeAsset(assetsSheet, asset, changes);
 
-  var newUser     = response["New user (full name)"][0] || "";
-  var newDept     = response["New department"][0] || "";
-  var newLocation = response["New location"][0] || "";
-  var newStatus   = response["New status"][0] || "";
-
-  // Log to Change History BEFORE overwriting
-  if (historySheet) {
-    historySheet.appendRow([
-      new Date(), assetId,
-      response["Serial number"][0] || "",
-      "Asset Update",
-      "User: " + oldUser + " | Dept: " + oldDept + " | Loc: " + oldLocation + " | Status: " + oldStatus,
-      "User: " + newUser + " | Dept: " + newDept + " | Loc: " + newLocation + " | Status: " + newStatus + " | Reason: " + (response["Reason for change"][0] || "not given"),
-      submittedBy(response),
-      "Form 2"
-    ]);
-  }
-
-  // Update Assets tab
-  assetsSheet.getRange(row, 6).setValue(newUser);     // Assigned User
-  assetsSheet.getRange(row, 7).setValue(newDept);      // Department
-  assetsSheet.getRange(row, 8).setValue(newLocation);  // Location
-  assetsSheet.getRange(row, 9).setValue(newStatus);    // Status
-  assetsSheet.getRange(row, 12).setValue(new Date());  // Last Updated
-
-  Logger.log("Updated: " + assetId);
+  Logger.log("Updated: " + asset.id);
 }
 
 
@@ -197,44 +205,41 @@ function handleAssetUpdate(e) {
 // Appends to Repair History, updates device status in Assets
 
 function handleRepairLog(e) {
-  var ss = getMasterSpreadsheet();
-  var repairSheet = ss.getSheetByName(TABS.REPAIR_HISTORY);
-  var assetsSheet = ss.getSheetByName(TABS.ASSETS);
+  var assetsSheet = getMasterTab(TABS.ASSETS);
   var response = e.namedValues;
+  var outcome = answer(response, "Device status after repair");
 
-  var assetId = response["Asset ID"][0].trim().toUpperCase();
-
-  // Write to Repair History
-  repairSheet.appendRow([
+  // The repair happened, so it is logged even if the Asset ID turns out to be wrong
+  getMasterTab(TABS.REPAIR_HISTORY).appendRow([
     new Date(),
-    assetId,
-    response["Serial number"][0] || "",
-    response["Device type"][0] || "",
-    response["Repair type"][0] || "",
-    response["Description of issue"][0] || "",
-    response["Work done"][0] || "",
-    response["Repaired by"][0] || "",
-    response["Repair cost"][0] || "",
-    response["Device status after repair"][0] || "",
-    response["Location"][0] || ""
+    asText(tidyCode(answer(response, "Asset ID"))),
+    asText(answer(response, "Serial number")),
+    answer(response, "Device type"),
+    asText(answer(response, "Repair type")),
+    asText(answer(response, "Description of issue")),
+    asText(answer(response, "Work done")),
+    asText(answer(response, "Repaired by")),
+    asText(answer(response, "Repair cost")),
+    asText(outcome),
+    asText(answer(response, "Location"))
   ]);
 
-  // Update device status in Assets based on repair outcome
-  var outcome = response["Device status after repair"][0] || "";
-  var row = findAssetRow(assetsSheet, assetId);
-  if (row) {
-    if (outcome.indexOf("Fixed") === 0) {
-      var newStatus = outcome.indexOf("Spare") > -1 ? "Spare" : "Active";
-      assetsSheet.getRange(row, 9).setValue(newStatus);
-    } else if (outcome.indexOf("Cannot be fixed") > -1) {
-      assetsSheet.getRange(row, 9).setValue("Scrapped");
-    } else if (outcome.indexOf("Still in repair") > -1) {
-      assetsSheet.getRange(row, 9).setValue("In Repair");
-    }
-    assetsSheet.getRange(row, 12).setValue(new Date());
-  }
+  var asset = findReportedAsset(e, assetsSheet);
+  if (!asset) return;
 
-  Logger.log("Repair logged: " + assetId);
+  var changes = {};
+  if (outcome.indexOf("Spare") > -1) changes = { user: "", status: "Spare" };
+  else if (outcome.indexOf("Fixed") === 0) changes = { status: "Active" };
+  else if (outcome.indexOf("Cannot be fixed") > -1) changes = { status: "Scrapped" };
+  else if (outcome.indexOf("Still in repair") > -1) changes = { status: "In Repair" };
+
+  if (changes.status && changes.status !== asset.status) {
+    logChange(e, asset, "Repair", "User: " + asset.user + " | Status: " + asset.status,
+      "User: " + ("user" in changes ? "" : asset.user) + " | Status: " + changes.status);
+  }
+  changeAsset(assetsSheet, asset, changes);
+
+  Logger.log("Repair logged: " + asset.id);
 }
 
 
@@ -242,89 +247,63 @@ function handleRepairLog(e) {
 // Updates Assets, logs to Change History
 
 function handleLocationChange(e) {
-  var ss = getMasterSpreadsheet();
-  var assetsSheet = ss.getSheetByName(TABS.ASSETS);
-  var historySheet = ss.getSheetByName(TABS.CHANGE_HISTORY);
+  var assetsSheet = getMasterTab(TABS.ASSETS);
   var response = e.namedValues;
+  var asset = findReportedAsset(e, assetsSheet);
+  if (!asset) return;
 
-  var assetId = response["Asset ID"][0].trim().toUpperCase();
-  var row = findAssetRow(assetsSheet, assetId);
-  if (!row) {
-    Logger.log("Location Change: ID not found — " + assetId);
-    return;
-  }
+  var changes = { department: answer(response, "New department"), location: answer(response, "New location") };
+  logChange(e, asset, "Location / Dept Change",
+    "Loc: " + asset.location + " | Dept: " + asset.department,
+    "Loc: " + changes.location + " | Dept: " + changes.department +
+      " | Reason: " + (answer(response, "Reason for move") || "not given"));
+  changeAsset(assetsSheet, asset, changes);
 
-  var data = assetsSheet.getDataRange().getValues();
-  var oldLocation = data[row - 1][7];
-  var oldDept     = data[row - 1][6];
-
-  var newLocation = response["New location"][0] || "";
-  var newDept     = response["New department"][0] || "";
-
-  // Log BEFORE overwriting
-  if (historySheet) {
-    historySheet.appendRow([
-      new Date(), assetId,
-      response["Serial number"][0] || "",
-      "Location / Dept Change",
-      "Loc: " + oldLocation + " | Dept: " + oldDept,
-      "Loc: " + newLocation + " | Dept: " + newDept + " | Reason: " + (response["Reason for move"][0] || "not given"),
-      submittedBy(response),
-      "Form 4"
-    ]);
-  }
-
-  assetsSheet.getRange(row, 7).setValue(newDept);
-  assetsSheet.getRange(row, 8).setValue(newLocation);
-  assetsSheet.getRange(row, 12).setValue(new Date());
-
-  Logger.log("Location changed: " + assetId);
+  Logger.log("Location changed: " + asset.id);
 }
 
 
 // ── FORM 5 HANDLER: Monthly Verification ────────────────────
-// Updates Last Updated timestamp, flags broken devices
+// Stamps the check, changes the status if needed, and points out
+// answers that differ from the Assets tab
 
 function handleMonthlyVerification(e) {
-  var ss = getMasterSpreadsheet();
-  var assetsSheet = ss.getSheetByName(TABS.ASSETS);
+  var assetsSheet = getMasterTab(TABS.ASSETS);
   var response = e.namedValues;
+  var asset = findReportedAsset(e, assetsSheet);
+  if (!asset) return;
 
-  var assetId = response["Asset ID"][0].trim().toUpperCase();
-  var row = findAssetRow(assetsSheet, assetId);
-  if (!row) {
-    Logger.log("Verification: ID not found — " + assetId);
-    return;
+  var working = answer(response, "Is the device working properly?");
+  var present = answer(response, "Is the device physically present at this location?");
+  var missing = present.indexOf("missing") > -1;
+
+  var status = asset.status;
+  if (missing) status = "Lost";
+  else if (working.indexOf("Not working") > -1) status = "In Repair";
+  else if (status === "Lost") status = asset.user ? "Active" : "Spare"; // it is back
+
+  if (status !== asset.status) {
+    logChange(e, asset, "Monthly Verification", "Status: " + asset.status, "Status: " + status);
+  }
+  changeAsset(assetsSheet, asset, { status: status });
+  assetsSheet.getRange(asset.row, columnFor(assetsSheet, "Last Verified")).setValue(new Date());
+  if (missing && asset.status !== "Lost") {
+    reportMissing(asset, "Monthly verification flagged a device as missing/lost.");
   }
 
-  // Stamp last verified
-  assetsSheet.getRange(row, 12).setValue(new Date());
+  // A check does not move a device. It only shows where the Assets tab may be out of date.
+  var differences = [
+    ["user", asset.user, userName(answer(response, "Current user (full name)"))],
+    ["department", asset.department, answer(response, "Current department")],
+    ["location", asset.location, answer(response, "Current location")]
+  ].filter(function (d) {
+    return String(d[1]).trim().toLowerCase() !== d[2].toLowerCase();
+  }).map(function (d) {
+    return d[0] + " is " + (d[1] || "nobody") + " in Assets, " + (d[2] || "nobody") + " here";
+  });
+  if (differences.length) flagResponse(e, "CHECK — " + differences.join("; "));
 
-  // If device is not working, change status
-  var condition = response["Is the device working properly?"][0] || "";
-  if (condition.indexOf("Not working") > -1) {
-    assetsSheet.getRange(row, 9).setValue("In Repair");
-  }
-
-  // If device is missing
-  var present = response["Is the device physically present at this location?"][0] || "";
-  if (present.indexOf("missing") > -1 || present.indexOf("lost") > -1) {
-    assetsSheet.getRange(row, 9).setValue("Lost");
-
-    // Alert IT
-    try {
-      GmailApp.sendEmail(CONFIG.IT_EMAIL,
-        "[IT Asset] DEVICE MISSING — " + assetId,
-        "Monthly verification flagged a device as missing/lost.\n\n" +
-        "Asset ID: " + assetId + "\n" +
-        "User: " + (response["Current user (full name)"][0] || "unknown") + "\n" +
-        "Location: " + (response["Current location"][0] || "unknown") + "\n" +
-        "Time: " + new Date().toString()
-      );
-    } catch (err) { Logger.log("Email failed: " + err.message); }
-  }
-
-  Logger.log("Verified: " + assetId);
+  Logger.log("Verified: " + asset.id);
 }
 
 
@@ -332,48 +311,46 @@ function handleMonthlyVerification(e) {
 // Clears assigned user, marks Spare, logs to Change History
 
 function handleEmployeeExit(e) {
-  var ss = getMasterSpreadsheet();
-  var assetsSheet = ss.getSheetByName(TABS.ASSETS);
-  var historySheet = ss.getSheetByName(TABS.CHANGE_HISTORY);
+  var assetsSheet = getMasterTab(TABS.ASSETS);
   var response = e.namedValues;
+  var asset = findReportedAsset(e, assetsSheet);
+  if (!asset) return;
 
-  var assetId = response["Asset ID"][0].trim().toUpperCase();
-  var row = findAssetRow(assetsSheet, assetId);
-  if (!row) {
-    Logger.log("Employee Exit: ID not found — " + assetId);
-    return;
-  }
+  var condition = answer(response, "Device condition at return");
+  var missing = condition.indexOf("Missing") > -1;
+  var broken = condition.indexOf("Needs repair") > -1 || condition.indexOf("Damaged") > -1;
+  // A device that was not returned keeps its last user: that is who to ask
+  var changes = missing ? { status: "Lost" } : { user: "", status: broken ? "In Repair" : "Spare" };
 
-  var data = assetsSheet.getDataRange().getValues();
-  var oldUser = data[row - 1][5];
+  logChange(e, asset, "Employee Exit — Device Return",
+    "User: " + asset.user + " | Status: " + asset.status,
+    "User: " + (missing ? asset.user : "SPARE") + " | Status: " + changes.status + " | Condition: " + condition +
+      " | " + (answer(response, "Employee name (leaving)") || "Employee") + " left the company");
+  changeAsset(assetsSheet, asset, changes);
+  if (missing) reportMissing(asset, "An employee left and the device was not returned.");
 
-  // Log BEFORE clearing
-  if (historySheet) {
-    historySheet.appendRow([
-      new Date(), assetId,
-      response["Serial number"][0] || "",
-      "Employee Exit — Device Return",
-      "User: " + oldUser,
-      "User: SPARE | Condition: " + (response["Device condition at return"][0] || "") +
-        " | " + (response["Employee name (leaving)"][0] || "Employee") + " left the company",
-      submittedBy(response),
-      "Form 6"
-    ]);
-  }
+  Logger.log("Exit processed: " + asset.id);
+}
 
-  // Update Assets
-  assetsSheet.getRange(row, 6).setValue("");       // Clear user
-  assetsSheet.getRange(row, 9).setValue("Spare");  // Mark Spare
-  assetsSheet.getRange(row, 12).setValue(new Date());
 
-  // If device condition is bad, mark In Repair instead
-  var condition = response["Device condition at return"][0] || "";
-  if (condition.indexOf("Needs repair") > -1 || condition.indexOf("Damaged") > -1) {
-    assetsSheet.getRange(row, 9).setValue("In Repair");
-  }
-  if (condition.indexOf("Missing") > -1) {
-    assetsSheet.getRange(row, 9).setValue("Lost");
-  }
+// ── MONTHLY REPORT ──────────────────────────────────────────
+// Runs by itself on the 25th. You can also run it by hand.
 
-  Logger.log("Exit processed: " + assetId + " — " + (response["Employee name (leaving)"][0] || ""));
+function sendVerificationReport() {
+  var sheet = getMasterTab(TABS.ASSETS);
+  var verifiedCol = columnFor(sheet, "Last Verified") - 1;
+  var monthOf = function (date) { return Utilities.formatDate(date, Session.getScriptTimeZone(), "yyyy-MM"); };
+  var thisMonth = monthOf(new Date());
+
+  var open = sheet.getDataRange().getValues().slice(1).filter(function (row) {
+    if (!row[0] || row[8] === "Scrapped" || row[8] === "Lost") return false;
+    return !(row[verifiedCol] && row[verifiedCol].getTime) || monthOf(row[verifiedCol]) !== thisMonth;
+  });
+
+  alertIT(
+    open.length ? "[IT Asset] " + open.length + " not checked this month" : "[IT Asset] All devices are checked this month",
+    open.map(function (row) {
+      return row[0] + " | " + row[1] + " | " + (row[5] || "SPARE") + " | " + row[6] + " | " + row[7];
+    }).join("\n") + "\n"
+  );
 }

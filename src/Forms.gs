@@ -23,22 +23,25 @@ function buildAssetRegistration() {
     "Device registered. Asset ID will be assigned automatically in the sheet."
   );
 
-  form.addListItem()
+  var deviceType = form.addListItem()
     .setTitle("Device type")
-    .setRequired(true)
-    .setChoiceValues(DEVICE_TYPES);
+    .setRequired(true);
 
-  form.addPageBreakItem()
+  var printerPage = form.addPageBreakItem()
     .setTitle("Printer details");
 
   form.addMultipleChoiceItem()
     .setTitle("Printer type")
-    .setHelpText("Fill ONLY if device type is Printer. Skip if Laptop or Desktop.")
-    .setRequired(false)
+    .setRequired(true)
     .setChoiceValues(PRINTER_TYPES);
 
-  form.addPageBreakItem()
+  var detailsPage = form.addPageBreakItem()
     .setTitle("Device details");
+
+  // Only printers get the printer page
+  deviceType.setChoices(DEVICE_TYPES.map(function (type) {
+    return deviceType.createChoice(type, type === "Printer" ? printerPage : detailsPage);
+  }));
 
   form.addTextItem()
     .setTitle("Serial number")
@@ -339,10 +342,15 @@ function buildMonthlyVerification() {
     "Verification recorded for this month. Thank you!"
   );
 
-  form.addTextItem()
+  var assetId = form.addTextItem()
     .setTitle("Asset ID")
     .setHelpText("e.g. LT001, DT015 — from the label on the device.")
     .setRequired(true);
+
+  // Put this link in the QR codes on the labels, and the form opens with the Asset ID filled in
+  Logger.log("Link for QR labels: " + form.createResponse()
+    .withItemResponse(assetId.createResponse("{id}"))
+    .toPrefilledUrl().replace("%7Bid%7D", "{id}"));
 
   form.addTextItem()
     .setTitle("Serial number")

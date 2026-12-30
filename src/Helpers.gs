@@ -5,41 +5,63 @@
 // ════════════════════════════════════════════════════════════
 
 
-// Generate next Asset ID (LT001, DT002, PR003 etc.)
-function generateNextAssetId(assetsSheet, prefix) {
-  var data = assetsSheet.getDataRange().getValues();
-  var maxNum = 0;
-
+// Highest number in use for a prefix: LT007 is 7
+function highestAssetNumber(data, prefix) {
+  var highest = 0;
   for (var i = 1; i < data.length; i++) {
-    var existingId = data[i][0];
-    if (existingId && existingId.toString().indexOf(prefix) === 0) {
-      var num = parseInt(existingId.toString().replace(prefix, ""), 10);
-      if (!isNaN(num) && num > maxNum) maxNum = num;
+    var id = tidyCode(data[i][0]);
+    if (id.indexOf(prefix) === 0) {
+      highest = Math.max(highest, parseInt(id.slice(prefix.length), 10) || 0);
     }
   }
+  return highest;
+}
 
-  var nextNum = maxNum + 1;
-  return prefix + padNumber(nextNum);
+// Generate next Asset ID (LT001, DT002, PR003 etc.)
+function generateNextAssetId(assetsSheet, prefix) {
+  return prefix + padNumber(highestAssetNumber(assetsSheet.getDataRange().getValues(), prefix) + 1);
+}
+
+// Asset IDs and serial numbers are compared without spaces and in capitals
+function tidyCode(value) {
+  return String(value).replace(/\s+/g, "").toUpperCase();
 }
 
 // Check if serial already exists in Assets
 function isDuplicateSerial(assetsSheet, serial) {
-  var data = assetsSheet.getDataRange().getValues();
-  for (var i = 1; i < data.length; i++) {
-    if (data[i][2].toString().trim().toUpperCase() === serial) return true;
-  }
-  return false;
+  return assetsSheet.getDataRange().getValues().slice(1).some(function (row) {
+    return tidyCode(row[2]) === tidyCode(serial);
+  });
 }
 
-// Find row number of an Asset ID in Assets tab (1-based)
-function findAssetRow(assetsSheet, assetId) {
-  var data = assetsSheet.getDataRange().getValues();
-  for (var i = 1; i < data.length; i++) {
-    if (data[i][0].toString().trim().toUpperCase() === assetId) {
-      return i + 1;
-    }
+// Sheets turns 0012 into 12, 12-05 into a date, and runs anything that starts
+// with = as a formula. An apostrophe in front keeps the text as it was typed.
+function asText(value) {
+  return typeof value === "string" && value !== "" ? "'" + value : value;
+}
+
+// Answer to a question on the form, or "" if it was left empty
+function answer(response, title) {
+  return String((response[title] || [""])[0] || "").trim();
+}
+
+// SPARE is how the forms say that nobody has the device
+function userName(name) {
+  return name.toUpperCase() === "SPARE" ? "" : name;
+}
+
+// The entry of a list that matches, whatever its capitals
+function findInList(list, value) {
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].toLowerCase() === value.toLowerCase()) return list[i];
   }
-  return null;
+  return "";
+}
+
+function getMasterTab(name) {
+  var sheet = getMasterSpreadsheet().getSheetByName(name);
+  if (!sheet) throw new Error("The tab '" + name + "' is missing. Was it renamed or deleted?");
+  return sheet;
 }
 
 // Pad number to 3 digits: 1→001, 10→010, 100→100
@@ -71,14 +93,32 @@ function submittedBy(response) {
   return (response["Email Address"] || [""])[0] || "Not recorded";
 }
 
-// Write a value next to a form response, reusing the column if it exists
-function writeResponseNote(e, header, value) {
-  var sheet = e.range.getSheet();
-  var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+// Number of the column with this header, added at the end if it is not there yet
+function columnFor(sheet, header) {
+  var headers = sheet.getRange(1, 1, 1, Math.max(1, sheet.getLastColumn())).getValues()[0];
   var col = headers.indexOf(header) + 1;
   if (!col) {
-    col = headers.length + 1;
+    col = sheet.getLastColumn() + 1;
     sheet.getRange(1, col).setValue(header).setFontWeight("bold");
   }
-  sheet.getRange(e.range.getRow(), col).setValue(value);
+  return col;
+}
+
+// Write a value next to a form response
+function writeResponseNote(e, header, value) {
+  var sheet = e.range.getSheet();
+  sheet.getRange(e.range.getRow(), columnFor(sheet, header)).setValue(value);
+}
+
+// Mark a response that needs a person to look at it
+function flagResponse(e, message) {
+  writeResponseNote(e, "IT Status", message);
+  var sheet = e.range.getSheet();
+  sheet.getRange(e.range.getRow(), 1, 1, sheet.getLastColumn()).setBackground("#FFD2D2");
+}
+
+function alertIT(subject, body) {
+  try {
+    GmailApp.sendEmail(CONFIG.IT_EMAIL, subject, body + "\nTime: " + new Date().toString());
+  } catch (err) { Logger.log("Email failed: " + err.message); }
 }
